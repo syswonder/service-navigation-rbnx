@@ -724,7 +724,13 @@ def _spawn_velocity_guard(cfg: dict) -> None:
         "ROBONIX_GUARD_NO_PROGRESS_S": str(cfg.get("guard_no_progress_s", 3.0)),
         "ROBONIX_GUARD_GLOBAL_TIMEOUT_S": str(cfg.get("guard_global_spin_timeout_s", 25.0)),
         "ROBONIX_GUARD_GLOBAL_ROTATION_RAD": str(cfg.get("guard_global_spin_limit_rad", 6.783185307)),
+        "ROBONIX_GUARD_DEPTH_TOPIC": _DEPTH_CLOUD_TOPIC if _depth_cloud_proc is not None else "",
     })
+    if _depth_cloud_proc is not None:
+        timeout = float((cfg.get("depth_obstacles") or {}).get("source_timeout_s", 1.0))
+        if not math.isfinite(timeout) or timeout <= 0.0:
+            raise ValueError("depth_obstacles.source_timeout_s must be finite and positive")
+        env["ROBONIX_GUARD_DEPTH_TIMEOUT_S"] = str(timeout)
     _velocity_guard_proc = subprocess.Popen(
         [sys.executable, "-m", "nav2_wrapper.velocity_guard"],
         stdout=subprocess.PIPE,
@@ -1641,8 +1647,6 @@ class _GetSpeedLimitServicer(
 def navigate(req: McpNavigateRequest) -> McpNavigateResponse:
     """Start a Nav2 NavigateToPose run. Returns a run_id for status/cancel."""
     out = _navigate_impl(req.goal)
-    if not out["accepted"]:
-        raise RuntimeError(out["detail"])
     return McpNavigateResponse(**out)
 
 
@@ -1650,8 +1654,6 @@ def navigate(req: McpNavigateRequest) -> McpNavigateResponse:
 def status(req: McpStatusRequest) -> McpStatusResponse:
     """Poll a navigation run. Empty run_id means the most recent run."""
     out = _status_impl(req.run_id)
-    if not out["known"]:
-        raise RuntimeError(out["detail"])
     return McpStatusResponse(**out)
 
 
@@ -1659,8 +1661,6 @@ def status(req: McpStatusRequest) -> McpStatusResponse:
 def cancel(req: McpCancelRequest) -> McpCancelResponse:
     """Cancel a navigation run. Empty run_id means the most recent active run."""
     out = _cancel_impl(req.run_id)
-    if not out["accepted"]:
-        raise RuntimeError(out["detail"])
     return McpCancelResponse(**out)
 
 
