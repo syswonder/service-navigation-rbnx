@@ -20,7 +20,13 @@ def normalize_uuid_octets(raw_uuid) -> list[int]:
 
 @dataclass
 class GuardLimits:
-    terminal_xy_m: float = 0.45
+    # Nav2's upstream default for DWB RotateToGoal.xy_goal_tolerance and the
+    # goal checker's xy tolerance. This is only the last-resort fallback: the
+    # bridge derives the deployed window from the effective nav2 params into
+    # ROBONIX_GUARD_TERMINAL_XY_M, because inside that radius Nav2 itself
+    # forces in-place rotation toward the goal yaw while outside it the
+    # controller may legitimately turn up to pi rad to align with the path.
+    terminal_xy_m: float = 0.25
     rotating_linear_mps: float = 0.05
     rotating_angular_rps: float = 0.05
     terminal_timeout_s: float = 15.0
@@ -36,7 +42,10 @@ class RotationGuard:
     """Latch a navigation UUID after unsafe stationary rotation.
 
     Rotation is integrated from odometry, not commanded velocity. Terminal
-    limits use the current global-plan endpoint, while the global limits catch
+    limits use the current global-plan endpoint and only apply inside the
+    DWB RotateToGoal window, where Nav2 forces in-place final-yaw rotation;
+    leaving that window ends the terminal phase, so path-alignment turns
+    before it stay under the global limits. The global limits catch
     recovery/controller loops that never enter the terminal window.
     """
 
@@ -65,13 +74,22 @@ class RotationGuard:
         self.spin_rotation = 0.0
         self.spin_progress_rotation = 0.0
         self.last_spin_progress_at = None
+        self._leave_terminal_phase()
+        self.last_odom_yaw = None
+        self.rotating = False
+
+    def _leave_terminal_phase(self) -> None:
+        """Reset the terminal clocks and budget; re-anchored at next entry.
+
+        Mirrors DWB's RotateToGoal critic clearing its rotating flag when the
+        robot drifts back out of the window: the terminal phase exists only
+        while the robot is inside it.
+        """
         self.terminal_started_at = None
         self.terminal_rotation = 0.0
         self.terminal_allowed_rotation = 0.0
         self.best_yaw_error = math.inf
         self.last_progress_at = None
-        self.last_odom_yaw = None
-        self.rotating = False
 
     def clear_if_idle(self) -> None:
         self.goal_uuid = ""
@@ -135,6 +153,10 @@ class RotationGuard:
             return ""
         distance = math.hypot(robot_pose[0] - goal_pose[0], robot_pose[1] - goal_pose[1])
         if distance > self.limits.terminal_xy_m:
+            # Outside the DWB RotateToGoal window the controller may still
+            # spin freely toward the path heading; count that only against
+            # the global stationary-spin limits.
+            self._leave_terminal_phase()
             return ""
 
         yaw_error = abs(shortest_angle(robot_pose[2], goal_pose[2]))
