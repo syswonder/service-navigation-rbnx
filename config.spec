@@ -336,7 +336,10 @@ properties:
       that derivation; it must be a positive number. Terminal alignment may
       turn at most max(0.5, initial yaw error + 0.5) rad. Outside this
       radius, path-alignment turns stay under the global stationary-spin
-      limits, and the terminal clocks and budget re-anchor at each re-entry.
+      limits. Once armed, the terminal phase persists until the goal ends
+      or a new goal starts — Nav2's RotateToGoal critic latches its rotating
+      phase until reset() on a new plan, so leaving the radius does not
+      re-anchor the terminal clocks or budget.
   guard_terminal_timeout_s:
     type: number
     default: 15.0
@@ -345,7 +348,7 @@ properties:
     description: >-
       Maximum time, in seconds, from the first in-place rotation inside
       guard_terminal_xy_m until the goal is stopped. Pauses in rotation do
-      not reset it; leaving guard_terminal_xy_m or a new goal does.
+      not reset it; only a new goal does.
   guard_no_progress_s:
     type: number
     default: 3.0

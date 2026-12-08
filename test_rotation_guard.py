@@ -113,24 +113,38 @@ class RotationGuardTest(unittest.TestCase):
         self.assertEqual(guard.terminal_rotation, 0.0)
         self.assertAlmostEqual(guard.spin_rotation, 12 * 0.105)
 
-    def test_terminal_phase_reanchors_after_leaving_the_window(self):
+    def test_terminal_phase_persists_until_a_new_goal(self):
+        # Nav2's RotateToGoal critic latches its rotating flag: drifting back
+        # out of the window does not end the terminal phase, and the budget
+        # latched at entry is not refreshed. Rotation accrued outside the
+        # window still counts; re-entry re-runs the checks against the
+        # original clock and budget. Only a new goal clears the state.
         guard = RotationGuard()
         guard.begin_goal("goal-a")
         guard.observe_odom(0.0)
         self.assertEqual(guard.evaluate(0.0, 0.0, 0.2, (0.0, 0.0, 0.0), (0.1, 0.0, 0.3)), "")
         self.assertEqual(guard.terminal_started_at, 0.0)
         self.assertEqual(guard.terminal_allowed_rotation, 0.8)
-        # Drifting back out of the window must end the terminal phase, as
-        # DWB's RotateToGoal critic clears its rotating flag.
+        # Drift out: the phase stays armed and the anchor does not move.
         self.assertEqual(guard.evaluate(1.0, 0.0, 0.2, (0.0, 0.0, 0.0), (0.5, 0.0, 0.3)), "")
-        self.assertIsNone(guard.terminal_started_at)
-        self.assertEqual(guard.terminal_rotation, 0.0)
-        # Re-entry re-anchors with the fresh yaw error instead of tripping on
-        # the stale clock or budget.
-        guard.observe_odom(0.1)
-        self.assertEqual(guard.evaluate(2.0, 0.0, 0.2, (0.0, 0.0, 0.1), (0.1, 0.0, 0.3)), "")
-        self.assertEqual(guard.terminal_started_at, 2.0)
-        self.assertEqual(guard.terminal_allowed_rotation, 0.7)
+        self.assertEqual(guard.terminal_started_at, 0.0)
+        # Spin outside the window: the original budget keeps accruing.
+        yaw = 0.0
+        for i in range(1, 21):
+            yaw += 0.05
+            guard.observe_odom(yaw)
+            self.assertEqual(
+                guard.evaluate(1.0 + i * 0.3, 0.0, 0.2, (0.0, 0.0, yaw), (0.5, 0.0, 0.3)),
+                "",
+            )
+        self.assertAlmostEqual(guard.terminal_rotation, 1.0)
+        # Re-entry trips against the untouched budget (1.05 > 0.8), not a
+        # fresh one.
+        guard.observe_odom(yaw + 0.05)
+        self.assertEqual(
+            guard.evaluate(1.0 + 21 * 0.3, 0.0, 0.2, (0.0, 0.0, yaw + 0.05), (0.1, 0.0, 0.3)),
+            "terminal cumulative rotation limit",
+        )
 
     def test_in_window_rotation_still_trips_cumulative_limit(self):
         guard = RotationGuard()
