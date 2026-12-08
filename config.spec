@@ -327,15 +327,16 @@ properties:
     description: >-
       Distance, in metres, from the current global-plan endpoint within which
       in-place rotation counts as terminal alignment. When the field is
-      absent the wrapper derives it from the effective Nav2 params: the
-      deployed DWB RotateToGoal.xy_goal_tolerance when the controller has
-      that critic, otherwise the goal checker's xy_goal_tolerance. If the
-      params cannot be read it falls back to 0.25, Nav2's upstream default.
-      Set the field only to override that derivation; it must be a positive
-      number. Terminal alignment may turn at most max(0.5, initial yaw error
-      + 0.5) rad. Outside this radius, path-alignment turns stay under the
-      global stationary-spin limits, and the terminal clocks and budget
-      re-anchor at each re-entry.
+      absent the wrapper derives it from the effective Nav2 params: the DWB
+      controller's xy_goal_tolerance when the deployed controller is DWB —
+      Nav2's RotateToGoal critic latches in-place rotation inside that
+      radius and defaults it to 0.25 when unset — otherwise the goal
+      checker's xy_goal_tolerance. If the params cannot be read it falls
+      back to 0.25, Nav2's upstream default. Set the field only to override
+      that derivation; it must be a positive number. Terminal alignment may
+      turn at most max(0.5, initial yaw error + 0.5) rad. Outside this
+      radius, path-alignment turns stay under the global stationary-spin
+      limits, and the terminal clocks and budget re-anchor at each re-entry.
   guard_terminal_timeout_s:
     type: number
     default: 15.0

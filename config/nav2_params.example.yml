@@ -111,7 +111,9 @@ controller_server:
       # GoalAlign.forward_preference: true
       PathDist.scale: 0.5
       GoalDist.scale: 2.0
-      RotateToGoal.xy_goal_tolerance: 0.20
+      # xy_goal_tolerance is set at the FollowPath plugin level; Nav2's
+      # RotateToGoal critic reads the plugin-level parameter (default 0.25).
+      # A critic-specific RotateToGoal.xy_goal_tolerance key has no effect.
       RotateToGoal.scale: 1.0
       RotateToGoal.slowing_factor: 1.0
       RotateToGoal.lookahead_time: 0.5

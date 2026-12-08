@@ -10,13 +10,13 @@ from nav2_wrapper.terminal_window import (
 )
 
 
-def controller_params(plugin_block, checker_xy=0.25):
+def controller_params(plugin_block, plugin_type="dwb_core::DWBLocalPlanner", checker_xy=0.25):
     return {
         "controller_server": {
             "ros__parameters": {
                 "controller_plugins": ["FollowPath"],
                 "goal_checker_plugins": ["general_goal_checker"],
-                "FollowPath": plugin_block,
+                "FollowPath": {"plugin": plugin_type, **plugin_block},
                 "general_goal_checker.xy_goal_tolerance": checker_xy,
                 "general_goal_checker.yaw_goal_tolerance": 0.30,
             }
@@ -24,55 +24,53 @@ def controller_params(plugin_block, checker_xy=0.25):
     }
 
 
-def dwb_nested(critic_xy=0.30):
-    return controller_params(
-        {
-            "plugin": "dwb_core::DWBLocalPlanner",
-            "RotateToGoal.xy_goal_tolerance": critic_xy,
-            "RotateToGoal.scale": 1.0,
-        }
-    )
-
-
 class TerminalWindowTest(unittest.TestCase):
-    def test_dwb_nested_layout_yields_critic_window(self):
-        self.assertEqual(resolve_terminal_window(dwb_nested(0.30)), 0.30)
+    def test_dwb_nested_parent_parameter_yields_window(self):
+        # Nav2's RotateToGoalCritic reads the plugin-level parameter
+        # (rotate_to_goal.cpp: searchAndGetParam, declared default 0.25) and
+        # latches its rotating phase inside that radius.
+        self.assertEqual(
+            resolve_terminal_window(controller_params({"xy_goal_tolerance": 0.30})),
+            0.30,
+        )
 
-    def test_dwb_flat_dotted_layout_yields_critic_window(self):
-        params = controller_params({"plugin": "dwb_core::DWBLocalPlanner"})
+    def test_dwb_flat_dotted_parent_parameter_yields_window(self):
+        params = controller_params({})
         params["controller_server"]["ros__parameters"][
-            "FollowPath.RotateToGoal.xy_goal_tolerance"
+            "FollowPath.xy_goal_tolerance"
         ] = 0.30
         self.assertEqual(resolve_terminal_window(params), 0.30)
 
-    def test_dwb_fully_nested_critic_layout_yields_critic_window(self):
-        # rcl flattens nested maps into the dotted parameter name at runtime,
-        # so this spelling reaches the controller the same as the flat one. A
-        # checker tolerance larger than the critic's must not win: the guard
-        # window would then exceed DWB's rotating window and relabel
-        # path-alignment turns as terminal rotation.
-        params = controller_params(
-            {
-                "plugin": "dwb_core::DWBLocalPlanner",
-                "RotateToGoal": {"xy_goal_tolerance": 0.15, "scale": 32.0},
-            },
-            checker_xy=0.25,
+    def test_dwb_without_parent_parameter_uses_upstream_default(self):
+        # The critic's own declared default, regardless of the goal checker's
+        # tolerance: DWB rotates inside 0.25 m even with a tighter checker.
+        self.assertEqual(
+            resolve_terminal_window(controller_params({}, checker_xy=0.15)),
+            FALLBACK_TERMINAL_XY_M,
         )
-        self.assertEqual(resolve_terminal_window(params), 0.15)
 
-    def test_missing_critic_window_falls_to_goal_checker(self):
-        params = controller_params(
-            {"plugin": "dwb_core::DWBLocalPlanner", "RotateToGoal.scale": 1.0}
+    def test_critic_specific_tolerance_key_is_inert_and_ignored(self):
+        # <plugin>.RotateToGoal.xy_goal_tolerance does not exist in any nav2
+        # branch (galactic, humble and main all read the parent parameter).
+        # A stale YAML key must not widen the window past DWB's latch radius:
+        # the reviewer replayed the original incident with this key at 0.50.
+        params = controller_params({"RotateToGoal.xy_goal_tolerance": 0.50})
+        self.assertEqual(resolve_terminal_window(params), FALLBACK_TERMINAL_XY_M)
+
+    def test_controller_without_dwb_plugin_uses_goal_checker(self):
+        self.assertEqual(
+            resolve_terminal_window(
+                controller_params(
+                    {},
+                    plugin_type="nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController",
+                )
+            ),
+            0.25,
         )
-        self.assertEqual(resolve_terminal_window(params), 0.25)
 
-    def test_invalid_critic_window_falls_to_goal_checker(self):
-        self.assertEqual(resolve_terminal_window(dwb_nested(0.0)), 0.25)
-
-    def test_controller_without_rotate_to_goal_uses_goal_checker(self):
-        params = controller_params(
-            {"plugin": "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"}
-        )
+    def test_plugin_block_without_plugin_type_falls_to_goal_checker(self):
+        params = controller_params({})
+        del params["controller_server"]["ros__parameters"]["FollowPath"]["plugin"]
         self.assertEqual(resolve_terminal_window(params), 0.25)
 
     def test_missing_controller_server_yields_none(self):
@@ -94,7 +92,7 @@ class TerminalWindowTest(unittest.TestCase):
                 "    controller_plugins: ['FollowPath']\n"
                 "    FollowPath:\n"
                 "      plugin: 'dwb_core::DWBLocalPlanner'\n"
-                "      RotateToGoal.xy_goal_tolerance: 0.30\n",
+                "      xy_goal_tolerance: 0.30\n",
                 encoding="utf-8",
             )
             window, source = terminal_window_for_guard(None, str(path))

@@ -1,11 +1,13 @@
 """Derive the guard's terminal rotation window from the effective Nav2 params.
 
 The terminal window must track the deployed controller rather than a copied
-constant: DWB only forces in-place final-yaw rotation inside its
-RotateToGoal.xy_goal_tolerance, and controllers without that critic rely on
-the goal checker's xy tolerance instead. Copying the number into the guard
-let the two drift apart, so path-alignment turns before Nav2's own rotating
-stage were mislabelled as terminal rotation and cancelled.
+constant: DWB's RotateToGoal critic latches in-place final-yaw rotation once
+the robot is inside the plugin-level xy_goal_tolerance, and controllers
+without that critic rotate to the goal heading inside the goal checker's
+live xy tolerance instead (RPP pulls it from GoalChecker::getTolerances
+every cycle). Copying the number into the guard let the two drift apart, so
+path-alignment turns before Nav2's own rotating stage were mislabelled as
+terminal rotation and cancelled.
 """
 
 from __future__ import annotations
@@ -13,10 +15,14 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-# Nav2's upstream default for both DWB RotateToGoal.xy_goal_tolerance and
-# SimpleGoalChecker.xy_goal_tolerance. Used only when the value cannot be
+# Nav2's upstream declared default in every branch this deployment could run
+# (galactic, humble, main): the DWB RotateToGoal critic's
+# <plugin>.xy_goal_tolerance, the goal checker's xy_goal_tolerance, and RPP's
+# initial goal_dist_tol_ are all 0.25. Used only when the value cannot be
 # derived from the effective params.
 FALLBACK_TERMINAL_XY_M = 0.25
+
+DWB_PLUGIN_TYPE = "dwb_core::DWBLocalPlanner"
 
 
 def _positive_number(value) -> float | None:
@@ -29,31 +35,31 @@ def _positive_number(value) -> float | None:
 
 
 def _leaf(ros_params: dict, name: str, leaf: str) -> float | None:
-    """Read ``<name>.<leaf>`` in any params-YAML layout.
+    """Read ``<name>.<leaf>`` in either params-YAML layout.
 
-    ROS 2 params files spell plugin parameters three ways: a flat dotted key
-    at the node level (``FollowPath.RotateToGoal.xy_goal_tolerance``), a
-    dotted key inside the plugin mapping, or fully nested mappings
-    (``FollowPath: {RotateToGoal: {xy_goal_tolerance: …}}``). rcl flattens
-    nested maps into the same dotted parameter name at runtime, so all
-    three reach the controller as ``<name>.<leaf>``.
+    ROS 2 params files may spell plugin parameters as dotted flat keys
+    (``FollowPath.xy_goal_tolerance``) or nest the mapping under the plugin
+    name; rcl flattens the latter into the same dotted parameter at runtime.
     """
     value = _positive_number(ros_params.get(f"{name}.{leaf}"))
     if value is not None:
         return value
-    return _dotted_lookup(ros_params.get(name), leaf.split("."))
-
-
-def _dotted_lookup(mapping, parts: list[str]) -> float | None:
-    """Walk ``parts`` through nested mappings, dotted keys allowed at any level."""
-    if not isinstance(mapping, dict) or not parts:
-        return None
-    value = _positive_number(mapping.get(".".join(parts)))
-    if value is not None:
-        return value
-    if len(parts) > 1:
-        return _dotted_lookup(mapping.get(parts[0]), parts[1:])
+    nested = ros_params.get(name)
+    if isinstance(nested, dict):
+        return _positive_number(nested.get(leaf))
     return None
+
+
+def _plugin_type(ros_params: dict, name: str) -> str:
+    block = ros_params.get(name)
+    if isinstance(block, dict):
+        plugin = block.get("plugin")
+        if isinstance(plugin, str):
+            return plugin
+    plugin = ros_params.get(f"{name}.plugin")
+    if isinstance(plugin, str):
+        return plugin
+    return ""
 
 
 def _string_list(value) -> list[str]:
@@ -70,14 +76,23 @@ def resolve_terminal_window(params) -> float | None:
     ros_params = node.get("ros__parameters") if isinstance(node, dict) else None
     if not isinstance(ros_params, dict):
         return None
-    # DWB: the radius inside which Nav2 itself forces in-place final-yaw
-    # rotation; inside it, stationary rotation is terminal alignment.
+    # DWB: upstream's RotateToGoalCritic reads the plugin-level parameter —
+    # searchAndGetParam(node, <plugin>.xy_goal_tolerance, 0.25), a plain
+    # declare+get with that default — and latches its rotating phase inside
+    # the radius. The critic-specific
+    # <plugin>.RotateToGoal.xy_goal_tolerance key exists in no nav2 branch
+    # (galactic, humble and main all read the parent), so it must be ignored
+    # rather than preferred: reading it re-opens the mislabelling whenever a
+    # stale YAML key exceeds the real latch radius.
     for name in _string_list(ros_params.get("controller_plugins")):
-        value = _leaf(ros_params, name, "RotateToGoal.xy_goal_tolerance")
-        if value is not None:
-            return value
+        if _plugin_type(ros_params, name) != DWB_PLUGIN_TYPE:
+            continue
+        value = _leaf(ros_params, name, "xy_goal_tolerance")
+        return value if value is not None else FALLBACK_TERMINAL_XY_M
     # Controllers without the RotateToGoal critic (e.g. regulated pure
-    # pursuit) switch to in-place rotation at the goal checker's xy tolerance.
+    # pursuit) rotate to the goal heading inside the goal checker's live xy
+    # tolerance: RPP's computeVelocityCommands copies it from
+    # GoalChecker::getTolerances every cycle.
     for name in _string_list(ros_params.get("goal_checker_plugins")):
         value = _leaf(ros_params, name, "xy_goal_tolerance")
         if value is not None:
