@@ -62,7 +62,7 @@ class VelocityGuardNode(Node):
             )
         super().__init__("robonix_velocity_guard")
         limits = GuardLimits(
-            terminal_xy_m=float(os.getenv("ROBONIX_GUARD_TERMINAL_XY_M", "0.45")),
+            terminal_xy_m=float(os.getenv("ROBONIX_GUARD_TERMINAL_XY_M", "0.25")),
             terminal_timeout_s=float(os.getenv("ROBONIX_GUARD_TERMINAL_TIMEOUT_S", "15.0")),
             terminal_no_progress_s=float(os.getenv("ROBONIX_GUARD_NO_PROGRESS_S", "3.0")),
             global_spin_timeout_s=float(os.getenv("ROBONIX_GUARD_GLOBAL_TIMEOUT_S", "25.0")),
@@ -111,7 +111,8 @@ class VelocityGuardNode(Node):
         self.get_logger().info(
             f"guard active; output={output_topic}; "
             f"max_linear={max_linear_speed_mps:g}m/s; "
-            f"default={default_percentage:g}%; traces={self._trace_dir}"
+            f"default={default_percentage:g}%; "
+            f"terminal_xy={limits.terminal_xy_m:g}m; traces={self._trace_dir}"
         )
 
     def _on_speed_limit(self, msg: SpeedLimit) -> None:
