@@ -317,18 +317,25 @@ properties:
   # planar speed is at most 0.05 m/s and the commanded yaw rate is at least
   # 0.05 rad/s. When a limit trips, the guard requests cancellation of the
   # active NavigateToPose goal and publishes zero velocity until that goal
-  # ends. The wrapper does not range-check these values; the minimums below
-  # state the meaningful range.
+  # ends. Except for guard_terminal_xy_m, which must be a positive number,
+  # the wrapper does not range-check these values; the minimums below state
+  # the meaningful range.
   guard_terminal_xy_m:
     type: number
-    default: 0.45
-    minimum: 0
+    exclusiveMinimum: 0
     x-group: Guard
     description: >-
       Distance, in metres, from the current global-plan endpoint within which
-      in-place rotation counts as terminal alignment. Terminal alignment may
-      turn at most max(0.5, initial yaw error + 0.5) rad. Should not exceed
-      the goal checker's XY tolerance.
+      in-place rotation counts as terminal alignment. When the field is
+      absent the wrapper derives it from the effective Nav2 params: the
+      deployed DWB RotateToGoal.xy_goal_tolerance when the controller has
+      that critic, otherwise the goal checker's xy_goal_tolerance. If the
+      params cannot be read it falls back to 0.25, Nav2's upstream default.
+      Set the field only to override that derivation; it must be a positive
+      number. Terminal alignment may turn at most max(0.5, initial yaw error
+      + 0.5) rad. Outside this radius, path-alignment turns stay under the
+      global stationary-spin limits, and the terminal clocks and budget
+      re-anchor at each re-entry.
   guard_terminal_timeout_s:
     type: number
     default: 15.0
@@ -337,7 +344,7 @@ properties:
     description: >-
       Maximum time, in seconds, from the first in-place rotation inside
       guard_terminal_xy_m until the goal is stopped. Pauses in rotation do
-      not reset it; only a new goal does.
+      not reset it; leaving guard_terminal_xy_m or a new goal does.
   guard_no_progress_s:
     type: number
     default: 3.0
