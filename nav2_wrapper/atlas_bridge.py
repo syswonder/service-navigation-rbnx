@@ -50,6 +50,7 @@ from nav2_wrapper.configuration import (
     scan_projection_config,
     validate_absolute_ros_topic,
 )
+from nav2_wrapper.terminal_window import terminal_window_for_guard
 from nav2_wrapper.speed_control import (
     SpeedDecision,
     SpeedSettings,
@@ -696,7 +697,7 @@ def _materialize_guarded_launch(
     return str(target)
 
 
-def _spawn_velocity_guard(cfg: dict) -> None:
+def _spawn_velocity_guard(cfg: dict, params_file: str) -> None:
     global _velocity_guard_proc
     output_topic = resolve_velocity_output_topic(cfg)
     settings = _speed_settings
@@ -719,12 +720,26 @@ def _spawn_velocity_guard(cfg: dict) -> None:
         "ROBONIX_NAV_TRACE_DIR": str(
             cfg.get("trajectory_log_dir", _pkg_root / "rbnx-build" / "data" / "trajectories")
         ),
-        "ROBONIX_GUARD_TERMINAL_XY_M": str(cfg.get("guard_terminal_xy_m", 0.45)),
         "ROBONIX_GUARD_TERMINAL_TIMEOUT_S": str(cfg.get("guard_terminal_timeout_s", 15.0)),
         "ROBONIX_GUARD_NO_PROGRESS_S": str(cfg.get("guard_no_progress_s", 3.0)),
         "ROBONIX_GUARD_GLOBAL_TIMEOUT_S": str(cfg.get("guard_global_spin_timeout_s", 25.0)),
         "ROBONIX_GUARD_GLOBAL_ROTATION_RAD": str(cfg.get("guard_global_spin_limit_rad", 6.783185307)),
     })
+    # The terminal window must match the deployed controller, so derive it
+    # from the effective nav2 params unless the config overrides it: inside
+    # DWB's RotateToGoal window Nav2 itself forces in-place final-yaw
+    # rotation, and a copied constant drifted from that radius once before.
+    terminal_xy_m, window_source = terminal_window_for_guard(
+        cfg.get("guard_terminal_xy_m"), params_file
+    )
+    if window_source == "nav2":
+        log.info("terminal rotation window %gm derived from nav2 params", terminal_xy_m)
+    elif window_source == "fallback":
+        log.warning(
+            "terminal rotation window not derivable from nav2 params; using %gm",
+            terminal_xy_m,
+        )
+    env["ROBONIX_GUARD_TERMINAL_XY_M"] = str(terminal_xy_m)
     _velocity_guard_proc = subprocess.Popen(
         [sys.executable, "-m", "nav2_wrapper.velocity_guard"],
         stdout=subprocess.PIPE,
@@ -764,7 +779,7 @@ def _spawn_nav2(cfg: dict, remap_args: list[str]) -> None:
     params_file, launch_remaps = _materialize_params(cfg, remap_args)
     params_file = _send_full_costmap(params_file)
     monitor_params = _pin_collision_monitor(params_file)
-    _spawn_velocity_guard(cfg)
+    _spawn_velocity_guard(cfg, params_file)
     launch_file = _materialize_guarded_launch(
         controller_velocity_output_topic=controller_velocity_output_topic,
         collision_monitor=monitor_params is not None,

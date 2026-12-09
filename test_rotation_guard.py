@@ -86,6 +86,81 @@ class RotationGuardTest(unittest.TestCase):
             guard.observe_odom(i * math.pi / 16.0)
             self.assertEqual(guard.evaluate(i * 0.5, 0.0, 0.2, None, None), "")
 
+    def test_path_alignment_outside_terminal_window_keeps_global_limits_only(self):
+        # Acceptance regression (defaults below: window 0.25 m, global spin
+        # limit 6.78 rad). 0.43 m from the plan endpoint is outside the
+        # default window, so the robot may still turn toward the path heading
+        # (short angle +2.75 rad) and the spin must count only against the
+        # global limits. Under the old 0.45 m constant this pose counted as
+        # terminal: the final-yaw correction was only 0.61 rad, the budget
+        # latched at 1.11 rad, and the guard tripped after ~1.15 rad of
+        # legitimate alignment — this loop spins 1.26 rad and must survive.
+        guard = RotationGuard()
+        guard.begin_goal("goal-a")
+        guard.observe_odom(0.622)
+        self.assertEqual(
+            guard.evaluate(0.0, 0.0, 0.2, (0.0, 0.0, 0.622), (0.43, 0.0, 0.0106)), ""
+        )
+        yaw = 0.622
+        for i in range(1, 13):
+            yaw += 0.105
+            guard.observe_odom(yaw)
+            self.assertEqual(
+                guard.evaluate(i * 0.3, 0.0, 0.2, (0.0, 0.0, yaw), (0.43, 0.0, 0.0106)),
+                "",
+            )
+        self.assertIsNone(guard.terminal_started_at)
+        self.assertEqual(guard.terminal_rotation, 0.0)
+        self.assertAlmostEqual(guard.spin_rotation, 12 * 0.105)
+
+    def test_terminal_phase_persists_until_a_new_goal(self):
+        # Nav2's RotateToGoal critic latches its rotating flag: drifting back
+        # out of the window does not end the terminal phase, and the budget
+        # latched at entry is not refreshed. Rotation accrued outside the
+        # window still counts; re-entry re-runs the checks against the
+        # original clock and budget. Only a new goal clears the state.
+        guard = RotationGuard()
+        guard.begin_goal("goal-a")
+        guard.observe_odom(0.0)
+        self.assertEqual(guard.evaluate(0.0, 0.0, 0.2, (0.0, 0.0, 0.0), (0.1, 0.0, 0.3)), "")
+        self.assertEqual(guard.terminal_started_at, 0.0)
+        self.assertEqual(guard.terminal_allowed_rotation, 0.8)
+        # Drift out: the phase stays armed and the anchor does not move.
+        self.assertEqual(guard.evaluate(1.0, 0.0, 0.2, (0.0, 0.0, 0.0), (0.5, 0.0, 0.3)), "")
+        self.assertEqual(guard.terminal_started_at, 0.0)
+        # Spin outside the window: the original budget keeps accruing.
+        yaw = 0.0
+        for i in range(1, 21):
+            yaw += 0.05
+            guard.observe_odom(yaw)
+            self.assertEqual(
+                guard.evaluate(1.0 + i * 0.3, 0.0, 0.2, (0.0, 0.0, yaw), (0.5, 0.0, 0.3)),
+                "",
+            )
+        self.assertAlmostEqual(guard.terminal_rotation, 1.0)
+        # Re-entry trips against the untouched budget (1.05 > 0.8), not a
+        # fresh one.
+        guard.observe_odom(yaw + 0.05)
+        self.assertEqual(
+            guard.evaluate(1.0 + 21 * 0.3, 0.0, 0.2, (0.0, 0.0, yaw + 0.05), (0.1, 0.0, 0.3)),
+            "terminal cumulative rotation limit",
+        )
+
+    def test_in_window_rotation_still_trips_cumulative_limit(self):
+        guard = RotationGuard()
+        guard.begin_goal("goal-a")
+        guard.observe_odom(0.0)
+        self.assertEqual(guard.evaluate(0.0, 0.0, 0.2, (0.0, 0.0, 0.0), (0.1, 0.0, 0.3)), "")
+        reason = ""
+        yaw = 0.0
+        for i in range(1, 40):
+            yaw += 0.05
+            guard.observe_odom(yaw)
+            reason = guard.evaluate(i * 0.1, 0.0, 0.2, (0.0, 0.0, yaw), (0.1, 0.0, 0.3))
+            if reason:
+                break
+        self.assertEqual(reason, "terminal cumulative rotation limit")
+
 
 if __name__ == "__main__":
     unittest.main()

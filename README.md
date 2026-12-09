@@ -137,11 +137,14 @@ the locally built terminal-controller plugin overlay.
 ```bash
 bash scripts/build.sh
 python3 -m unittest -v \
+  test_blockage_diagnostics.py \
+  test_cmd_vel_visibility.py \
   test_configuration.py \
   test_runtime_integration.py \
   test_rotation_guard.py \
   test_scan_filter.py \
   test_speed_control.py \
+  test_terminal_window.py \
   test_velocity_limit.py
 ```
 
