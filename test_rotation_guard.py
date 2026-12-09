@@ -115,11 +115,10 @@ class RotationGuardTest(unittest.TestCase):
 
     def test_terminal_phase_persists_until_a_new_goal(self):
         # Nav2's RotateToGoal critic latches its rotating flag: drifting back
-        # out of the window does not end the terminal phase, and the budget
-        # latched at entry is not refreshed. Rotation accrued outside the
-        # window still counts; re-entry re-runs the checks against the
-        # original clock and budget. Only a new goal clears the state.
-        guard = RotationGuard()
+        # out of the window does not end the terminal phase. The guard keeps
+        # enforcing the budget latched at entry while the robot spins outside
+        # the window, and only a new goal clears the state.
+        guard = RotationGuard(GuardLimits(terminal_no_progress_s=100.0))
         guard.begin_goal("goal-a")
         guard.observe_odom(0.0)
         self.assertEqual(guard.evaluate(0.0, 0.0, 0.2, (0.0, 0.0, 0.0), (0.1, 0.0, 0.3)), "")
@@ -128,23 +127,31 @@ class RotationGuardTest(unittest.TestCase):
         # Drift out: the phase stays armed and the anchor does not move.
         self.assertEqual(guard.evaluate(1.0, 0.0, 0.2, (0.0, 0.0, 0.0), (0.5, 0.0, 0.3)), "")
         self.assertEqual(guard.terminal_started_at, 0.0)
-        # Spin outside the window: the original budget keeps accruing.
+        # Spin outside the window: the budget trips without re-entry.
         yaw = 0.0
+        reason = ""
         for i in range(1, 21):
             yaw += 0.05
             guard.observe_odom(yaw)
-            self.assertEqual(
-                guard.evaluate(1.0 + i * 0.3, 0.0, 0.2, (0.0, 0.0, yaw), (0.5, 0.0, 0.3)),
-                "",
-            )
-        self.assertAlmostEqual(guard.terminal_rotation, 1.0)
-        # Re-entry trips against the untouched budget (1.05 > 0.8), not a
-        # fresh one.
-        guard.observe_odom(yaw + 0.05)
-        self.assertEqual(
-            guard.evaluate(1.0 + 21 * 0.3, 0.0, 0.2, (0.0, 0.0, yaw + 0.05), (0.1, 0.0, 0.3)),
-            "terminal cumulative rotation limit",
+            reason = guard.evaluate(1.0 + i * 0.3, 0.0, 0.2, (0.0, 0.0, yaw), (0.5, 0.0, 0.3))
+            if reason:
+                break
+        self.assertEqual(reason, "terminal cumulative rotation limit")
+        self.assertGreater(guard.terminal_rotation, 0.8)
+        self.assertLess(guard.terminal_rotation, 0.9)
+        guard.begin_goal("goal-b")
+        self.assertFalse(guard.latched_reason)
+        self.assertIsNone(guard.terminal_started_at)
+
+    def test_terminal_timeout_applies_outside_the_window_once_armed(self):
+        guard = RotationGuard(GuardLimits(terminal_no_progress_s=100.0))
+        guard.begin_goal("goal-a")
+        guard.observe_odom(0.0)
+        self.assertEqual(guard.evaluate(0.0, 0.0, 0.2, (0.0, 0.0, 0.0), (0.1, 0.0, 0.3)), "")
+        reason = guard.evaluate(
+            guard.limits.terminal_timeout_s + 0.1, 0.0, 0.2, (0.0, 0.0, 0.0), (0.5, 0.0, 0.3)
         )
+        self.assertEqual(reason, "terminal rotation timeout")
 
     def test_in_window_rotation_still_trips_cumulative_limit(self):
         guard = RotationGuard()

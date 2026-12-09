@@ -154,13 +154,12 @@ class RotationGuard:
         if robot_pose is None or goal_pose is None:
             return ""
         distance = math.hypot(robot_pose[0] - goal_pose[0], robot_pose[1] - goal_pose[1])
-        if distance > self.limits.terminal_xy_m:
-            # The RotateToGoal critic's rotating flag is latched: leaving the
-            # window does not end the terminal phase. Rotation keeps accruing
-            # here via observe_odom while the robot spins outside the window,
-            # and re-entry re-runs the checks against the original clock and
-            # budget rather than a fresh one.
+        if distance > self.limits.terminal_xy_m and self.terminal_started_at is None:
             return ""
+        # The window only arms the terminal phase. Once armed it stays armed
+        # until a new goal, as the RotateToGoal critic's rotating flag does,
+        # so drifting back out of the window keeps the original clock, budget
+        # and checks in force.
 
         yaw_error = abs(shortest_angle(robot_pose[2], goal_pose[2]))
         if self.terminal_started_at is None:
