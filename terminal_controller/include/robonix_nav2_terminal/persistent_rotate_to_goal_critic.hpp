@@ -27,6 +27,8 @@ public:
 private:
   void startGoal(const geometry_msgs::msg::Pose2D &goal);
   bool goalChanged(const geometry_msgs::msg::Pose2D &goal) const;
+  void updatePathTurn(const geometry_msgs::msg::Pose2D &pose,
+                      const nav_2d_msgs::msg::Path2D &plan);
   [[noreturn]] void reject(const std::string &reason) const;
 
   rclcpp::Clock::SharedPtr clock_;
@@ -43,6 +45,10 @@ private:
   double last_yaw_{0.0};
   double accumulated_rotation_{0.0};
   double allowed_rotation_{0.0};
+  // Turn away from a path that starts behind the robot: 0 when inactive,
+  // otherwise the sign of the only rotation direction allowed.
+  double path_turn_{0.0};
+  double path_yaw_{0.0};
   double goal_yaw_{0.0};
   double current_yaw_{0.0};
   double current_xy_speed_sq_{0.0};

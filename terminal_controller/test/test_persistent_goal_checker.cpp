@@ -175,6 +175,60 @@ TEST(PersistentRotateToGoalCritic, RejectsRotationAwayFromGoalYaw) {
                dwb_core::IllegalTrajectoryException);
 }
 
+TEST(PersistentRotateToGoalCritic, TurnsInPlaceWhenThePathStartsBehind) {
+  auto node = std::make_shared<nav2_util::LifecycleNode>("path_turn_test");
+  std::string critic_name = "PersistentRotateToGoal";
+  std::string controller_name = "FollowPath";
+  robonix_nav2_terminal::PersistentRotateToGoalCritic critic;
+  critic.initialize(node, critic_name, controller_name, nullptr);
+
+  nav_2d_msgs::msg::Path2D path;
+  for (int i = 0; i <= 40; ++i) {
+    geometry_msgs::msg::Pose2D point;
+    point.x = 0.05 * i;
+    path.poses.push_back(point);
+  }
+  const auto goal = path.poses.back();
+  const auto legal = [&critic](double linear, double angular) {
+    dwb_msgs::msg::Trajectory2D trajectory;
+    trajectory.velocity.x = linear;
+    trajectory.velocity.theta = angular;
+    trajectory.poses.resize(1);
+    try {
+      critic.scoreTrajectory(trajectory);
+      return true;
+    } catch (const dwb_core::IllegalTrajectoryException &) {
+      return false;
+    }
+  };
+  geometry_msgs::msg::Pose2D robot;
+  const nav_2d_msgs::msg::Twist2D still;
+
+  robot.theta = 1.5; // Not behind: DWB handles it.
+  critic.prepare(robot, still, goal, path);
+  EXPECT_TRUE(legal(0.2, 0.0));
+  EXPECT_TRUE(legal(0.0, 0.4));
+
+  robot.theta = 3.05;
+  critic.prepare(robot, still, goal, path);
+  EXPECT_FALSE(legal(0.2, -0.4));
+  EXPECT_FALSE(legal(0.0, 0.4));
+  EXPECT_TRUE(legal(0.0, -0.4));
+
+  robot.theta = -3.05; // The direction holds across the +-pi boundary.
+  critic.prepare(robot, still, goal, path);
+  EXPECT_FALSE(legal(0.0, 0.4));
+  EXPECT_TRUE(legal(0.0, -0.4));
+
+  robot.theta = 1.0; // Held until the path is ahead.
+  critic.prepare(robot, still, goal, path);
+  EXPECT_FALSE(legal(0.2, 0.0));
+
+  robot.theta = 0.7;
+  critic.prepare(robot, still, goal, path);
+  EXPECT_TRUE(legal(0.2, 0.0));
+}
+
 TEST(PluginRegistration, LoadsBothTerminalPlugins) {
   pluginlib::ClassLoader<nav2_core::GoalChecker> goal_loader(
       "nav2_core", "nav2_core::GoalChecker");
