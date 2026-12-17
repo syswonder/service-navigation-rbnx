@@ -12,6 +12,16 @@
 
 namespace robonix_nav2_terminal {
 
+namespace {
+// PathAlign and GoalAlign measure grid distance from the robot's nose. With the
+// path behind, that distance first grows in both directions, and DWB looks only
+// sim_time ahead. Under a speed limit it never sees the gain, keeps the slowest
+// rotation and stalls. Turn in place until the path is ahead.
+constexpr double kPathTurnEnter = M_PI_2;
+constexpr double kPathTurnExit = M_PI_4;
+constexpr double kPathLookahead = 0.5; // m
+} // namespace
+
 void PersistentRotateToGoalCritic::onInit() {
   auto node = node_.lock();
   if (!node) {
@@ -77,6 +87,27 @@ void PersistentRotateToGoalCritic::startGoal(
   have_last_yaw_ = false;
   accumulated_rotation_ = 0.0;
   allowed_rotation_ = 0.0;
+  path_turn_ = 0.0;
+}
+
+void PersistentRotateToGoalCritic::updatePathTurn(
+    const geometry_msgs::msg::Pose2D &pose,
+    const nav_2d_msgs::msg::Path2D &plan) {
+  const auto ahead = std::find_if(
+      plan.poses.begin(), plan.poses.end(), [&pose](const auto &point) {
+        return std::hypot(point.x - pose.x, point.y - pose.y) >= kPathLookahead;
+      });
+  if (ahead == plan.poses.end()) {
+    path_turn_ = 0.0;
+    return;
+  }
+  path_yaw_ = std::atan2(ahead->y - pose.y, ahead->x - pose.x);
+  const double error = angles::shortest_angular_distance(pose.theta, path_yaw_);
+  if (path_turn_ == 0.0 && std::abs(error) > kPathTurnEnter) {
+    path_turn_ = std::copysign(1.0, error);
+  } else if (std::abs(error) < kPathTurnExit) {
+    path_turn_ = 0.0;
+  }
 }
 
 [[noreturn]] void
@@ -87,7 +118,8 @@ PersistentRotateToGoalCritic::reject(const std::string &reason) const {
 bool PersistentRotateToGoalCritic::prepare(
     const geometry_msgs::msg::Pose2D &pose,
     const nav_2d_msgs::msg::Twist2D &velocity,
-    const geometry_msgs::msg::Pose2D &goal, const nav_2d_msgs::msg::Path2D &) {
+    const geometry_msgs::msg::Pose2D &goal,
+    const nav_2d_msgs::msg::Path2D &global_plan) {
   const auto epoch = goal_epoch_.value();
   // The action UUID is authoritative after its first status arrives. The goal
   // pose is expressed in the controller's local frame and therefore shifts
@@ -115,6 +147,7 @@ bool PersistentRotateToGoalCritic::prepare(
     have_last_yaw_ = true;
   }
   if (!in_window_) {
+    updatePathTurn(pose, global_plan);
     return true;
   }
   if (distance > xy_exit_) {
@@ -155,11 +188,18 @@ bool PersistentRotateToGoalCritic::prepare(
 
 double PersistentRotateToGoalCritic::scoreTrajectory(
     const dwb_msgs::msg::Trajectory2D &trajectory) {
-  if (!in_window_) {
-    return 0.0;
-  }
   const double linear_speed_sq = trajectory.velocity.x * trajectory.velocity.x +
                                  trajectory.velocity.y * trajectory.velocity.y;
+  if (!in_window_) {
+    if (path_turn_ == 0.0) {
+      return 0.0;
+    }
+    if (linear_speed_sq > 0.0 || trajectory.velocity.theta * path_turn_ <= 0.0) {
+      reject("turning in place toward the path");
+    }
+    return std::abs(angles::shortest_angular_distance(
+        trajectory.poses.back().theta, path_yaw_));
+  }
   if (yaw_reached_) {
     if (linear_speed_sq > 0.0) {
       reject("translation forbidden after terminal yaw latch");
